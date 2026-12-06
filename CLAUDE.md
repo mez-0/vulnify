@@ -231,15 +231,23 @@ zstd'd DB, never the raw `.db`. See [README](README.md#releases).
 Cutting one — the DB is the deliverable, so verify it before it goes out:
 
 ```bash
-sqlite3 vulnify.db "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA quick_check;"
-zstd -15 -T0 vulnify.db -o vulnify.db.zst   # ~24% ratio, ~40s on 8 cores
+sqlite3 vulnify.db "VACUUM; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA quick_check;"
+sqlite3 vulnify.db "INSERT INTO cve_fts(cve_fts, rank) VALUES('integrity-check', 1);"
+zstd -15 -T0 vulnify.db -o vulnify.db.zst   # ~19% ratio, ~70s on 8 cores
 zstd -t vulnify.db.zst                      # integrity, no disk needed
 gh release create vYYYY.MM.DD.N --title … --notes-file … \
     vulnify.db.zst vulnify/db/schema.sql
 ```
 
-Checkpoint first or the `.zst` can capture a DB with an un-merged WAL. Pull the
+Checkpoint first or the `.zst` can capture a DB with an un-merged WAL.
+**VACUUM** because the ingest deletes and rebuilds every CVE, which leaves ~13%
+of the file as dead pages that zstd would otherwise ship; on 2026-12-06 it cut
+the download from 788 to 400 MiB. **Then check FTS5**: `cve_fts` is
+external-content keyed on `cve`'s implicit rowid, and VACUUM is *allowed* to
+renumber implicit rowids. SQLite kept them that time, but that is behaviour,
+not a promise. If the check errors, run
+`INSERT INTO cve_fts(cve_fts) VALUES('rebuild')` and check again. Pull the
 release-note counts from the artefact you're actually shipping rather than
 copying the previous release's table forward — they drift (the `v2026.07.25`
 notes claimed KEV wasn't included when the DB held 1,653 listed CVEs). Delete the
-local `.zst` afterwards; it's ~480 MB and gitignored.
+local `.zst` afterwards; it's ~400 MB and gitignored.
