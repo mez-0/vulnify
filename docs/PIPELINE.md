@@ -15,8 +15,8 @@ vulnify-gather
         ├─ placeholder_products  give `n/a` CVEs every product their vulnerable CPEs name (local)
         ├─ vendor_index product_cpe_vendor + per-CVE cve_cpe_vendor (local; needs nvd's cpe_match)
         ├─ product_candidates    opt-in description-named products for what's left (local)
-        ├─ epss         EPSS probability + percentile (batched)
-        ├─ osv          OSV package mappings (per-CVE)
+        ├─ epss         EPSS probability + percentile (FIRST's daily CSV)
+        ├─ osv          OSV package mappings (Linux + Debian dumps)
         ├─ nuclei       Nuclei templates   ┐
         ├─ exploitdb    Exploit-DB CSV     ├─ exploit_artefact + tri-state bools
         └─ metasploit   Metasploit modules ┘
@@ -41,27 +41,28 @@ Skip flags (each maps to one phase; all idempotent):
 --skip-nuclei    --skip-exploitdb    --skip-metasploit
 ```
 
-A full gather takes **4–5 hours** without an NVD API key. Measured on two
-builds with ingestion running (the product-identity phases on the first are
-from a trial run against a copy of it):
+A full keyless gather took 4–5½ hours while EPSS and OSV were fetched one
+request at a time (the builds below). They now read bulk files: on the
+2026-12-06 corpus EPSS took ~5 s and OSV ~25 s, so a full gather should take
+about an hour, mostly ingest and NVD. That total isn't yet measured end to end.
+Measured with ingestion running (the product-identity phases on the first build
+are from a trial run against a copy of it):
 
-| Phase | 2026-11-02 build | 2026-11-10 build |
-|-------|-----:|-----:|
-| cvelistV5 download + ingest | ~25 min | 24 min |
-| NVD bulk (full backfill, no key) | ~63 min | 31 min |
-| placeholder products | ~25 s | 22 s |
-| vendor index | ~2 min | 1.6 min |
-| product candidates | ~4 s | 3 s |
-| EPSS | ~48 min | 42 min |
-| **OSV** | **~2 h 45 min** | **2 h 34 min** |
-| Nuclei + Exploit-DB + Metasploit | ~1 min | ~1 min |
-| **Total** | **~5 h** | **4 h 15 min** |
+| Phase | 2026-11-02 build | 2026-11-10 build | 2026-12-06 build |
+|-------|-----:|-----:|-----:|
+| cvelistV5 download + ingest | ~25 min | 24 min | 27 min |
+| NVD bulk (full backfill, no key) | ~63 min | 31 min | 33 min |
+| placeholder products | ~25 s | 22 s | 26 s |
+| vendor index | ~2 min | 1.6 min | 3.2 min |
+| product candidates | ~4 s | 3 s | 3 s |
+| EPSS | ~48 min | 42 min | 53 min |
+| **OSV** | **~2 h 45 min** | **2 h 34 min** | **3 h 22 min** |
+| Nuclei + Exploit-DB + Metasploit | ~1 min | ~1 min | ~1 min |
+| **Total** | **~5 h** | **4 h 15 min** | **5 h 20 min** |
 
 NVD halving between two keyless runs is NVD's response time, not a code change.
 
-OSV is the long pole after an ingest, not NVD: the ingest cascade-wipes every
-`osv_checked` marker, so all CVEs are re-queried. A gather without ingestion is
-much shorter. An NVD key raises NVD's rate limit ~10×, but only the inter-page
+NVD is the long pole after an ingest, which forces a full backfill. An NVD key raises NVD's rate limit ~10×, but only the inter-page
 sleep shrinks, not the fetch and merge time. See
 [DATASOURCES.md](DATASOURCES.md#nvd-20-api).
 
@@ -79,7 +80,7 @@ phase reads its own watermark and only does new work:
 - **NVD** stores the upper-bound `lastModified` of its last successful refresh
   and pulls only CVEs modified since — incremental by design.
 - **KEV** re-syncs in full but records the catalog version it last ingested.
-- **EPSS** refreshes stale scores.
+- **EPSS** re-scores every CVE from the day's file; scores change daily.
 - **OSV** carries a per-CVE `osv_checked` marker, so completed lookups aren't
   repeated.
 - **Exploit sources** store the corpus version (Nuclei tarball commit SHA, Exploit-DB /

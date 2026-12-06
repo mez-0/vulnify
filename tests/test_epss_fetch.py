@@ -1,18 +1,18 @@
-"""EPSS fetch failures: retried, never destructive, never silent.
+"""EPSS from FIRST's daily CSV: scores land, unscored stays NULL, a bad file is
+never destructive and never silent.
 
-FIRST's API returns 502/504 in bursts. Before retries were wired in, a single
-bad response dropped a whole batch and the phase still reported success. The
-fetcher is injected so these paths run without a network.
+Hermetic: the CSV is pre-seeded into ``VULNIFY_CACHE_DIR`` with a fresh mtime,
+so ``fetch_cached`` reuses it and never touches the network.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gzip
 import os
 import tempfile
 import unittest
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 from loguru import logger
 
@@ -20,42 +20,25 @@ from vulnify.db.sqlite_store import SqliteCveStore
 from vulnify.models.cve import CVE
 from vulnify.providers import epss
 
-
-def _ids_in(url: str) -> list[str]:
-    return parse_qs(urlparse(url).query)["cve"][0].split(",")
-
-
-class FakeFirst:
-    """Answers like FIRST, failing the first ``fail_times`` requests per batch."""
-
-    def __init__(self, scores: dict[str, float], *, fail_times: int = 0) -> None:
-        self.scores = scores
-        self.fail_times = fail_times
-        self.calls: dict[str, int] = {}
-
-    async def __call__(self, url: str):
-        ids = _ids_in(url)
-        key = ids[0]
-        self.calls[key] = self.calls.get(key, 0) + 1
-        if self.calls[key] <= self.fail_times:
-            return {}, "HTTP 502"
-        rows = [
-            {"cve": c, "epss": str(self.scores[c]), "percentile": "0.5"}
-            for c in ids
-            if c in self.scores
-        ]
-        return {"status": "OK", "data": rows}, None
+CSV = (
+    "#model_version:v2026.06.15,score_date:2026-12-06T12:03:03Z\n"
+    "cve,epss,percentile\n"
+    "CVE-2026-0001,0.30000,0.95000\n"
+    "CVE-2026-0002,,\n"
+    "CVE-2026-9999,0.10000,0.50000\n"
+)
 
 
-class EpssFetchTests(unittest.TestCase):
+class EpssCsvTests(unittest.TestCase):
     def setUp(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         os.environ["VULNIFY_SCHEMA_SQL_PATH"] = str(
             repo_root / "vulnify" / "db" / "schema.sql"
         )
-        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.db_path = Path(tmp.name)
-        tmp.close()
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["VULNIFY_CACHE_DIR"] = self.tmp.name
+        self.csv = Path(self.tmp.name) / "epss_scores-current.csv.gz"
+        self.db_path = Path(self.tmp.name) / "epss.db"
         self.warnings: list[str] = []
         self._sink = logger.add(
             lambda m: self.warnings.append(str(m)), level="WARNING"
@@ -63,65 +46,37 @@ class EpssFetchTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         logger.remove(self._sink)
-        self.db_path.unlink(missing_ok=True)
+        os.environ.pop("VULNIFY_CACHE_DIR", None)
+        self.tmp.cleanup()
 
-    def _score(self, store: SqliteCveStore, cve_id: str):
-        return store.connection.execute(
-            "SELECT epss_score FROM intel WHERE cve_id = ?", (cve_id,)
-        ).fetchone()[0]
+    def _intel(self, store: SqliteCveStore, cve_id: str):
+        row = store.connection.execute(
+            "SELECT epss_score, epss_percentile FROM intel WHERE cve_id = ?", (cve_id,)
+        ).fetchone()
+        return None if row is None else tuple(row)
 
-    def _seed(self, store: SqliteCveStore, ids: list[str]) -> None:
-        for cid in ids:
-            store.upsert_cve(CVE(cve_id=cid))
-
-    def test_a_transient_failure_is_healed_by_the_deferred_pass(self) -> None:
-        ids = ["CVE-2026-0001", "CVE-2026-0002"]
-        fake = FakeFirst({c: 0.3 for c in ids}, fail_times=1)
+    def test_scores_land_and_an_unscored_row_stays_null(self) -> None:
+        self.csv.write_bytes(gzip.compress(CSV.encode()))
         with SqliteCveStore(self.db_path) as store:
-            self._seed(store, ids)
-            updated = asyncio.run(epss.enrich_all_epss(store, fetch=fake))
-            self.assertEqual(updated, 2)
-            self.assertEqual([self._score(store, c) for c in ids], [0.3, 0.3])
-        self.assertEqual(self.warnings[1:], [], "only the per-batch warning")
+            for cid in ("CVE-2026-0001", "CVE-2026-0002"):
+                store.upsert_cve(CVE(cve_id=cid))
+            self.assertEqual(asyncio.run(epss.enrich_all_epss(store)), 1)
+            self.assertEqual(self._intel(store, "CVE-2026-0001"), (0.3, 0.95))
+            self.assertEqual(self._intel(store, "CVE-2026-0002"), (None, None))
+            self.assertIsNone(self._intel(store, "CVE-2026-9999"), "not in cve")
 
-    def test_a_persistent_failure_keeps_old_scores_and_says_so(self) -> None:
+    def test_an_unreadable_csv_keeps_old_scores_and_says_so(self) -> None:
+        self.csv.write_bytes(b"<html>not a gzip</html>")
         with SqliteCveStore(self.db_path) as store:
-            self._seed(store, ["CVE-2026-0003", "CVE-2026-0004"])
+            store.upsert_cve(CVE(cve_id="CVE-2026-0003"))
             store.connection.execute(
                 "UPDATE intel SET epss_score = 0.42, epss_percentile = 0.9 "
                 "WHERE cve_id = 'CVE-2026-0003'"
             )
             store.connection.commit()
-            fake = FakeFirst({}, fail_times=99)
-            updated = asyncio.run(epss.enrich_all_epss(store, fetch=fake))
-            self.assertEqual(updated, 0)
-            self.assertEqual(self._score(store, "CVE-2026-0003"), 0.42)
-            self.assertIsNone(self._score(store, "CVE-2026-0004"))
-        self.assertTrue(
-            any("still failing" in w for w in self.warnings),
-            "a residual failure must be reported, not just logged per batch",
-        )
-
-    def test_failures_are_retried_per_batch_not_per_run(self) -> None:
-        ids = [f"CVE-2026-{i:04d}" for i in range(1, 251)]  # 3 batches
-        fake = FakeFirst({c: 0.1 for c in ids}, fail_times=1)
-        with SqliteCveStore(self.db_path) as store:
-            self._seed(store, ids)
-            asyncio.run(epss.enrich_all_epss(store, fetch=fake))
-        self.assertEqual(sorted(fake.calls.values()), [2, 2, 2])
-
-    def test_a_row_without_a_score_stays_null(self) -> None:
-        async def scoreless(url: str):
-            return {"data": [{"cve": "CVE-2026-0005", "epss": None,
-                              "percentile": None}]}, None
-
-        with SqliteCveStore(self.db_path) as store:
-            self._seed(store, ["CVE-2026-0005"])
-            n = asyncio.run(
-                epss.enrich_epss_batch(store, ["CVE-2026-0005"], fetch=scoreless)
-            )
-            self.assertEqual(n, 0)
-            self.assertIsNone(self._score(store, "CVE-2026-0005"))
+            self.assertEqual(asyncio.run(epss.enrich_all_epss(store)), 0)
+            self.assertEqual(self._intel(store, "CVE-2026-0003"), (0.42, 0.9))
+        self.assertTrue(any("existing scores kept" in w for w in self.warnings))
 
 
 if __name__ == "__main__":

@@ -13,8 +13,8 @@ exist.
 | **CVEProject `cvelistV5`** | `ingestion` | GitHub release zip (dated snapshot) | `cve`, `vendor`, `product`, `cve_vendor`, `affected_product`, `version_range`, `cwe`, `cve_cwe`, `reference`, CNA-sourced `cvss` | Full re-parse of the bulk zip |
 | **NVD 2.0** | `nvd` | `services.nvd.nist.gov/rest/json/cves/2.0` | NVD-sourced `cvss`, `cpe_match`, `cve.vuln_status`, extra `reference` rows | Incremental by `lastModified` watermark |
 | **CISA KEV** | `kev` | Local JSON snapshot | `kev` (+ feeds `exploit.in_the_wild` / `ransomware_usage`) | Full re-sync; watermark = catalog version |
-| **EPSS (FIRST)** | `epss` | `api.first.org/data/v1/epss` | `intel.epss_score`, `intel.epss_percentile` | Batched; stale scores refreshed |
-| **OSV** | `osv` | `api.osv.dev/v1/vulns/{id}` | `intel_string_list` (package mappings) | Per-CVE; `osv_checked` markers gate re-fetch |
+| **EPSS (FIRST)** | `epss` | `epss.empiricalsecurity.com/epss_scores-current.csv.gz` | `intel.epss_score`, `intel.epss_percentile` | Daily bulk CSV; every CVE re-scored |
+| **OSV** | `osv` | `osv-vulnerabilities.storage.googleapis.com/{Linux,Debian}/all.zip` | `intel_string_list` (package mappings) | Ecosystem dumps; `osv_checked` markers gate re-checks |
 | **Nuclei templates** | `nuclei` | `codeload.github.com/projectdiscovery/nuclei-templates` | `exploit_artefact` (`source=nuclei`) → `public_poc` | Watermark = commit SHA |
 | **Exploit-DB** | `exploitdb` | `gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv` | `exploit_artefact` (`source=exploitdb`) → `public_poc` | Watermark = content hash |
 | **Metasploit** | `metasploit` | `raw.githubusercontent.com/rapid7/metasploit-framework/master/db/modules_metadata_base.json` | `exploit_artefact` (`source=metasploit`) → `metasploit` | Watermark = content hash |
@@ -52,8 +52,8 @@ pull CVEs modified since.
 **Rate limits:** ~5 requests / 30 s without a key; ~50 / 30 s with one. Set
 `VULNIFY_NVD_API_KEY` in `.env` (free from
 <https://nvd.nist.gov/developers/request-an-api-key>) for the ~10× speed-up. A
-full NVD backfill without a key took ~63 min on the 2026-11-02 corpus. OSV,
-not NVD, is the longest phase after an ingest; see
+full NVD backfill without a key took ~63 min on the 2026-11-02 corpus. It is
+the longest enrichment phase after an ingest; see
 [PIPELINE.md](PIPELINE.md#running-it).
 
 ## CISA KEV
@@ -73,14 +73,20 @@ the watermark records the catalog version last ingested.
 ## EPSS (FIRST)
 
 The Exploit Prediction Scoring System — a daily-updated probability (0–1) that a
-CVE will be exploited in the next 30 days, plus its percentile. Fetched in
-batches into `intel`. The `epss` phase refreshes stale scores.
+CVE will be exploited in the next 30 days, plus its percentile. Read from
+FIRST's daily bulk CSV (~3 MB) into `intel`, and every run re-scores every CVE.
+The file runs ahead of FIRST's API: on 2026-12-06 the file carried that day's
+scores while the API still served 2026-12-04's.
 
 ## OSV
 
-Open Source Vulnerabilities — maps CVEs to affected packages by ecosystem
-(PyPI, npm, Go, …). Queried **per CVE**; a CVE carries an `osv_checked` marker
-so completed lookups aren't repeated. Because those markers cascade-delete with
+Open Source Vulnerabilities — `ecosystem:package` mappings from the OSV record
+whose id *is* the CVE id. In practice that means the Linux kernel CNA's records
+plus a few Debian ones (`Linux:Kernel`, `Debian:…`). Advisories that only alias a
+CVE (GHSA, PyPI, npm, `DEBIAN-CVE-…`) are not read. Every such record that
+carries a package sits in the `Linux` and `Debian` ecosystem dumps (~155 MB),
+which are all the phase downloads. A CVE carries an `osv_checked` marker so it
+isn't re-checked. Because those markers cascade-delete with
 the CVE on re-ingest, a re-ingested CVE is automatically re-queried on the next
 `osv` pass (see [PIPELINE.md](PIPELINE.md#persistence-cascade--heal)).
 

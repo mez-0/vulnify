@@ -50,8 +50,7 @@ async def main() -> None:
     parser.add_argument(
         "--skip-osv",
         action="store_true",
-        help="Skip OSV enrichment (~3h after an ingest, which wipes the per-CVE "
-        "osv_checked markers; incremental on runs without one).",
+        help="Skip OSV package mappings (~30s; reads OSV's Linux + Debian dumps).",
     )
     parser.add_argument(
         "--skip-kev",
@@ -61,7 +60,7 @@ async def main() -> None:
     parser.add_argument(
         "--skip-epss",
         action="store_true",
-        help="Skip EPSS batch enrichment (~50 min; re-scores every CVE).",
+        help="Skip EPSS (~5s; re-scores every CVE from FIRST's daily CSV).",
     )
     parser.add_argument(
         "--skip-nuclei",

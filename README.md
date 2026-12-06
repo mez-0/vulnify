@@ -16,7 +16,7 @@ hours for the initial ingest.
   references
 - **CISA Known Exploited Vulnerabilities** with `date_added`, `due_date`,
   ransomware flag, and required action
-- **EPSS** exploit probability + percentile, batched
+- **EPSS** exploit probability + percentile, from FIRST's daily file
 - **OSV** package mapping per CVE
 - **Streamlit explorer** with ~70 pre-built views over the data
 - **Resume-safe pipeline state** — interruptions pick up where they left off
@@ -103,8 +103,8 @@ vulnify-gather --skip-ingestion        # don't re-download the CVEProject zip
 vulnify-gather --skip-nvd              # skip NVD bulk merge
 vulnify-gather --skip-vendor-index     # skip the product/CPE-vendor rollup
 vulnify-gather --skip-kev              # skip CISA KEV
-vulnify-gather --skip-epss             # skip EPSS batch
-vulnify-gather --skip-osv              # skip OSV per-CVE lookups
+vulnify-gather --skip-epss             # skip EPSS scores
+vulnify-gather --skip-osv              # skip OSV package mappings
 vulnify-gather --skip-nuclei          # skip Nuclei exploit-template ingest
 vulnify-gather --skip-exploitdb       # skip Exploit-DB artefact ingest
 vulnify-gather --skip-metasploit      # skip Metasploit module-metadata ingest
@@ -112,7 +112,7 @@ vulnify-gather --skip-metasploit      # skip Metasploit module-metadata ingest
 
 The pipeline writes phase watermarks to the `pipeline_run` table, so re-runs
 are idempotent — NVD only fetches changes since the last watermark, KEV
-re-syncs in full, EPSS only updates stale scores.
+re-syncs in full, EPSS re-scores every CVE.
 
 The exploit phases (Nuclei / Exploit-DB / Metasploit) fetch and cache their
 corpora under `~/.vulnify/cache` and watermark on corpus version (commit SHA /
@@ -192,8 +192,8 @@ vulnify/
 │   │   ├── cveproject.py     # CVEProject bulk parser
 │   │   ├── nvd.py            # NVD 2.0 API client + per-CVE merge
 │   │   ├── cisa_kev.py       # KEV catalog ingest
-│   │   ├── epss.py           # FIRST EPSS batch enrichment
-│   │   ├── osv.py            # OSV per-CVE package lookup
+│   │   ├── epss.py           # FIRST EPSS daily CSV
+│   │   ├── osv.py            # OSV package mappings (ecosystem dumps)
 │   │   ├── exploit_ingest.py # Nuclei/Exploit-DB/Metasploit artefact ingest
 │   │   ├── vendor_advisories.py
 │   │   ├── enrichment.py     # phase orchestrator
