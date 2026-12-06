@@ -41,24 +41,27 @@ Skip flags (each maps to one phase; all idempotent):
 --skip-nuclei    --skip-exploitdb    --skip-metasploit
 ```
 
-A full keyless gather took 4–5½ hours while EPSS and OSV were fetched one
-request at a time (the builds below). They now read bulk files: on the
-2026-12-06 corpus EPSS took ~5 s and OSV ~25 s, so a full gather should take
-about an hour, mostly ingest and NVD. That total isn't yet measured end to end.
-Measured with ingestion running (the product-identity phases on the first build
-are from a trial run against a copy of it):
+A full keyless gather takes about **an hour**, nearly all of it the cvelistV5
+ingest and NVD. Until 2026-12-06, EPSS and OSV were fetched one request at a
+time, which made a gather 4–5½ hours. Measured with ingestion running (the
+product-identity phases on the first build are from a trial run against a copy
+of it):
 
-| Phase | 2026-11-02 build | 2026-11-10 build | 2026-12-06 build |
-|-------|-----:|-----:|-----:|
-| cvelistV5 download + ingest | ~25 min | 24 min | 27 min |
-| NVD bulk (full backfill, no key) | ~63 min | 31 min | 33 min |
-| placeholder products | ~25 s | 22 s | 26 s |
-| vendor index | ~2 min | 1.6 min | 3.2 min |
-| product candidates | ~4 s | 3 s | 3 s |
-| EPSS | ~48 min | 42 min | 53 min |
-| **OSV** | **~2 h 45 min** | **2 h 34 min** | **3 h 22 min** |
-| Nuclei + Exploit-DB + Metasploit | ~1 min | ~1 min | ~1 min |
-| **Total** | **~5 h** | **4 h 15 min** | **5 h 20 min** |
+| Phase | 2026-11-02 build | 2026-11-10 build | 2026-12-06 build | 2026-12-06 build, bulk files |
+|-------|-----:|-----:|-----:|-----:|
+| cvelistV5 download + ingest | ~25 min | 24 min | 27 min | 25 min |
+| NVD bulk (full backfill, no key) | ~63 min | 31 min | 33 min | 34 min |
+| placeholder products | ~25 s | 22 s | 26 s | 28 s |
+| vendor index | ~2 min | 1.6 min | 3.2 min | 3.1 min |
+| product candidates | ~4 s | 3 s | 3 s | ~3 s |
+| EPSS | ~48 min | 42 min | 53 min | ~5 s† |
+| OSV | **~2 h 45 min** | **2 h 34 min** | **3 h 22 min** | ~25 s† |
+| Nuclei + Exploit-DB + Metasploit | ~1 min | ~1 min | ~1 min | ~1 min |
+| **Total** | **~5 h** | **4 h 15 min** | **5 h 20 min** | **1 h 04 min** |
+
+† Including downloads, from a run of just those two phases on the same corpus.
+In the full build they reused those cached files, and product candidates through
+Metasploit took 83 s together.
 
 NVD halving between two keyless runs is NVD's response time, not a code change.
 
